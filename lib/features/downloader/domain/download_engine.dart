@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
@@ -627,6 +628,132 @@ class DownloadEngine {
     return out;
   }
 
+  /// Picks the best available version of a song from [candidates] with a
+  /// score-based heuristic instead of blindly taking the top search hit:
+  ///
+  /// * **Official uploads win** — “- Topic” / Vevo channels, “Official
+  ///   Audio/Video” titles, artist-named channels.
+  /// * **Unofficial variants are penalized** — live, cover, karaoke, slowed,
+  ///   sped up, nightcore, 8D, remix, reaction, lyric video, etc.
+  /// * **Duration closeness to the original** helps (within ±15% is a
+  ///   strong signal; wildly different lengths are penalized).
+  /// * **View count** acts as a small popularity tie-breaker.
+  ///
+  /// [referenceDurationMs] is the original track's length when known
+  /// (from the library record); pass null to skip the duration term.
+  static YtDlpEntry? pickBestAlternative({
+    required String title,
+    required String artist,
+    required List<YtDlpEntry> candidates,
+    int? referenceDurationMs,
+  }) {
+    if (candidates.isEmpty) return null;
+    YtDlpEntry? best;
+    var bestScore = double.negativeInfinity;
+    for (final c in candidates) {
+      final score = _scoreAlternative(title, artist, c, referenceDurationMs);
+      if (score > bestScore) {
+        bestScore = score;
+        best = c;
+      }
+    }
+    return best;
+  }
+
+  /// Unofficial-variant title markers and how heavily each one is
+  /// penalized (higher = more likely to be the wrong version).
+  static final _unofficialPenalties = <RegExp, double>{
+    RegExp(r'\blive\b', caseSensitive: false): 2.0,
+    RegExp(r'\bconcert\b', caseSensitive: false): 2.0,
+    RegExp(r'\bcover\b', caseSensitive: false): 2.0,
+    RegExp(r'\bkaraoke\b', caseSensitive: false): 2.5,
+    RegExp(r'\bslowed\b', caseSensitive: false): 2.5,
+    RegExp(r'\bsped up\b', caseSensitive: false): 2.5,
+    RegExp(r'\bnightcore\b', caseSensitive: false): 2.5,
+    RegExp(r'\b8\s?d\b', caseSensitive: false): 2.0,
+    RegExp(r'\b(reaction|shorts?)\b', caseSensitive: false): 2.0,
+    RegExp(r'\btribute\b', caseSensitive: false): 1.5,
+    RegExp(r'\bremix\b', caseSensitive: false): 1.5,
+    RegExp(r'\bbass( ?boosted)?\b', caseSensitive: false): 1.5,
+    RegExp(r'\blyric(s)?\b', caseSensitive: false): 1.0,
+    RegExp(r'\binstrumental\b', caseSensitive: false): 1.0,
+  };
+
+  static double _scoreAlternative(String title, String artist,
+      YtDlpEntry c, int? refMs) {
+    final t = c.title.toLowerCase();
+    final ch = (c.channel ?? '').toLowerCase();
+    var score = 0.0;
+
+    // Title relevance: full containment earns full credit, otherwise each
+    // significant word of the song title found in the candidate counts.
+    final wantTitle = songKey(title);
+    if (wantTitle.isNotEmpty) {
+      final candKey = songKey(c.title);
+      if (candKey.contains(wantTitle) ||
+          (candKey.isNotEmpty && wantTitle.contains(candKey))) {
+        score += 2.0;
+      } else {
+        final words = wantTitle.split(' ').where((w) => w.length > 2).toList();
+        if (words.isNotEmpty) {
+          final hits = words.where((w) => t.contains(w)).length;
+          score += 2.0 * hits / words.length;
+        }
+      }
+    }
+
+    // Official-channel and artist signals.
+    final wantArtist = songKey(artist);
+    if (wantArtist.isNotEmpty) {
+      if (ch.contains(wantArtist)) score += 1.5;
+      if (t.contains(wantArtist)) score += 0.5;
+    }
+    if (ch.endsWith(' - topic') || ch.contains('vevo')) {
+      score += 3.0;
+    }
+    if (t.contains('official audio')) {
+      score += 3.0;
+    } else if (t.contains('official video') ||
+        t.contains('official music video')) {
+      score += 2.0;
+    } else if (t.contains('official')) {
+      score += 1.0;
+    }
+
+    // Unofficial-variant penalties.
+    for (final entry in _unofficialPenalties.entries) {
+      if (entry.key.hasMatch(t)) score -= entry.value;
+    }
+
+    // Duration closeness to the original song (when both are known).
+    final dur = c.durationSec;
+    if (refMs != null && refMs > 0 && dur != null && dur > 0) {
+      final diff = (dur * 1000 - refMs).abs() / refMs;
+      if (diff <= 0.15) {
+        score += 2.0;
+      } else if (diff <= 0.4) {
+        score += 0.5;
+      } else {
+        score -= 1.5;
+      }
+    }
+
+    // Popularity tie-breaker, log scale and deliberately small weight.
+    final vc = c.viewCount;
+    if (vc != null && vc > 0) {
+      score += math.log(vc + 1) / math.ln10 * 0.05;
+    }
+    return score;
+  }
+
+  /// The original track's duration from the library record, when known.
+  Future<int?> _referenceDurationMs(DownloadTask task) async {
+    final trackId = task.trackId;
+    if (trackId == null) return null;
+    final ms = (await importer.tracks.byId(trackId))?.durationMs;
+    return (ms != null && ms > 0) ? ms : null;
+  }
+
   /// The YouTube video id of a watch/shorts/youtu.be URL, or null.
   static String? _videoIdOf(String url) {
     final uri = Uri.tryParse(url);
@@ -824,7 +951,7 @@ class DownloadEngine {
       }
       List<YtDlpEntry>? alts;
       try {
-        alts = await suggestAlternatives(task.id);
+        alts = await suggestAlternatives(task.id, maxResults: 8);
       } catch (e) {
         AppLogger.warning('rescue search failed for ${task.id}: $e',
             tag: 'download');
@@ -833,7 +960,17 @@ class DownloadEngine {
         unresolved++;
         continue;
       }
-      final top = alts.first;
+      // Choose the best available version — official upload, matching
+      // duration, sane length — instead of just the top search hit.
+      final top = pickBestAlternative(
+          title: task.title,
+          artist: task.artist,
+          candidates: alts,
+          referenceDurationMs: await _referenceDurationMs(task));
+      if (top == null) {
+        unresolved++;
+        continue;
+      }
       try {
         final summary = await queueYouTube(top.watchUrl);
         if (summary.queued >= 1) {

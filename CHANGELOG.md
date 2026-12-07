@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.25 (2026-11-15)
+
+### Improved
+- **Smarter version picks in "fix all failed".** The bulk fix no longer
+  takes the top YouTube search hit for a dead download. Candidates are now
+  scored and the best available version is queued: official uploads
+  (“- Topic”/Vevo channels, “Official Audio/Video” titles) are preferred,
+  live/cover/karaoke/slowed/sped-up/remix/lyric variants are penalized,
+  duration closeness to the original track helps, and view count breaks
+  ties. Search now returns up to 8 candidates instead of 5.
+
 ## 0.3.24 (2026-11-15)
 
 ### Improved

@@ -92,6 +92,25 @@ void main() {
       expect(entries.single.channel, 'boburnham');
     });
 
+    test('duration and view_count are parsed when present', () {
+      final stdout = jsonEncode({
+        'id': 'aaaaaaaaaaa',
+        'title': 'First Song',
+        'duration': 214.0,
+        'view_count': 1234567,
+      });
+      final entries = parseYtDlpListing(stdout);
+      expect(entries.single.durationSec, 214);
+      expect(entries.single.viewCount, 1234567);
+    });
+
+    test('duration and view_count default to null when absent', () {
+      final stdout = jsonEncode({'id': 'aaaaaaaaaaa', 'title': 'First Song'});
+      final entries = parseYtDlpListing(stdout);
+      expect(entries.single.durationSec, isNull);
+      expect(entries.single.viewCount, isNull);
+    });
+
     test('NDJSON with interleaved warning lines and duplicates is tolerated',
         () {
       final stdout = [

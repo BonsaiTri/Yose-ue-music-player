@@ -24,7 +24,13 @@ class YtDlpException implements Exception {
 
 /// One entry of a flat listing (single video or playlist).
 class YtDlpEntry {
-  const YtDlpEntry({required this.id, required this.title, this.channel, this.thumbnail});
+  const YtDlpEntry(
+      {required this.id,
+      required this.title,
+      this.channel,
+      this.thumbnail,
+      this.durationSec,
+      this.viewCount});
 
   /// YouTube video id.
   final String id;
@@ -33,6 +39,14 @@ class YtDlpEntry {
 
   /// Thumbnail URL reported by yt-dlp (usually an i.ytimg.com URL).
   final String? thumbnail;
+
+  /// Video duration in seconds (null when the listing did not include it,
+  /// e.g. some flat-playlist sources).
+  final int? durationSec;
+
+  /// View count reported by YouTube (null when unavailable). Used as a
+  /// popularity tie-breaker when choosing between alternative versions.
+  final int? viewCount;
 
   String get watchUrl => 'https://www.youtube.com/watch?v=$id';
 }
@@ -196,6 +210,9 @@ List<YtDlpEntry> _toEntries(List<Map<String, dynamic>> raw) {
       title: (e['title'] as String?) ?? id,
       channel: e['uploader'] as String? ?? e['channel'] as String?,
       thumbnail: thumb,
+      durationSec: e['duration'] is num ? (e['duration'] as num).toInt() : null,
+      viewCount:
+          e['view_count'] is num ? (e['view_count'] as num).toInt() : null,
     ));
   }
   return out;

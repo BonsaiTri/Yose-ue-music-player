@@ -872,6 +872,94 @@ http://127.0.0.1:$port/c.wav
     }
   });
 
+  test('pickBestAlternative prefers official uploads over popular covers',
+      () {
+    const official = YtDlpEntry(
+        id: 'OFFICIAL001',
+        title: 'Neon Waves (Official Audio)',
+        channel: 'Wave Rider - Topic',
+        viewCount: 1000);
+    const popularCover = YtDlpEntry(
+        id: 'COVERLIVE1',
+        title: 'Neon Waves - Lyric Video',
+        channel: 'RandomGuyMusic',
+        viewCount: 10000000);
+    final best = DownloadEngine.pickBestAlternative(
+        title: 'Neon Waves',
+        artist: 'Wave Rider',
+        candidates: [popularCover, official]);
+    expect(best?.id, 'OFFICIAL001');
+  });
+
+  test('pickBestAlternative avoids live/cover/slowed variants', () {
+    const clean =
+        YtDlpEntry(id: 'CLEAN00001', title: 'Neon Waves', channel: 'Someone');
+    const live = YtDlpEntry(
+        id: 'LIVERECOR1',
+        title: 'Neon Waves (Live at Concert)',
+        channel: 'FanChannel',
+        viewCount: 5000000);
+    final best = DownloadEngine.pickBestAlternative(
+        title: 'Neon Waves',
+        artist: 'Wave Rider',
+        candidates: [live, clean]);
+    expect(best?.id, 'CLEAN00001');
+  });
+
+  test('pickBestAlternative uses duration closeness to the original', () {
+    // Original track: 210 s. A short clip must lose to a near-exact match
+    // even when the clip has more views.
+    const clip = YtDlpEntry(
+        id: 'SHORTCLIP1',
+        title: 'Neon Waves',
+        channel: 'UserUploads',
+        durationSec: 45,
+        viewCount: 5000000);
+    const full = YtDlpEntry(
+        id: 'FULLVERS1',
+        title: 'Neon Waves',
+        channel: 'UserUploads',
+        durationSec: 211,
+        viewCount: 100);
+    final best = DownloadEngine.pickBestAlternative(
+        title: 'Neon Waves',
+        artist: 'Wave Rider',
+        candidates: [clip, full],
+        referenceDurationMs: 210000);
+    expect(best?.id, 'FULLVERS1');
+  });
+
+  test('pickBestAlternative falls back to relevance and view count', () {
+    // No official markers, no duration data: the closer title match wins;
+    // among equally relevant entries the view count breaks the tie.
+    const weak = YtDlpEntry(
+        id: 'WEAKMATCH1', title: 'Ocean Waves', viewCount: 999999);
+    const strong = YtDlpEntry(
+        id: 'STRONGM1', title: 'Neon Waves (Remastered)', viewCount: 10);
+    final best = DownloadEngine.pickBestAlternative(
+        title: 'Neon Waves',
+        artist: 'Wave Rider',
+        candidates: [weak, strong]);
+    expect(best?.id, 'STRONGM1');
+
+    const tieA =
+        YtDlpEntry(id: 'TIEA000001', title: 'Neon Waves', viewCount: 100);
+    const tieB =
+        YtDlpEntry(id: 'TIEB000001', title: 'Neon Waves', viewCount: 9000000);
+    final tieBest = DownloadEngine.pickBestAlternative(
+        title: 'Neon Waves',
+        artist: 'Wave Rider',
+        candidates: [tieA, tieB]);
+    expect(tieBest?.id, 'TIEB000001');
+  });
+
+  test('pickBestAlternative returns null for an empty candidate list', () {
+    expect(
+        DownloadEngine.pickBestAlternative(
+            title: 'Neon Waves', artist: 'Wave Rider', candidates: []),
+        isNull);
+  });
+
   test('clearHistory removes only finished records, keeps queued tasks',
       () async {
     final kept = await downloads.create(
